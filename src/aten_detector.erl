@@ -145,8 +145,10 @@ notify(Watchers, [Node | Nodes], Evt) ->
     end,
     notify(Watchers, Nodes, Evt).
 
-analyse_one(_Curr, undefined, _Thresh) ->
+analyse_one(Curr, undefined, Thresh) when Curr < Thresh ->
     up;
+analyse_one(Curr, undefined, Thresh) when Curr >= Thresh ->
+    no_change;
 analyse_one(Curr, Prev, Thresh)
   when Prev < Thresh andalso Curr >= Thresh ->
     down;
