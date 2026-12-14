@@ -94,8 +94,11 @@ handle_cast({unregister, Node, Pid},
                            error ->
                                Watchers0;
                            {Ref, Pids} ->
-                               erlang:demonitor(Ref),
-                               maps:update(Node, Pids, Watchers0)
+                               erlang:demonitor(Ref, [flush]),
+                               case map_size(Pids) of
+                                   0 -> maps:remove(Node, Watchers0);
+                                   _ -> maps:update(Node, Pids, Watchers0)
+                               end
                        end;
                    _ ->
                        Watchers0
@@ -113,12 +116,13 @@ handle_info(poll, #state{threshold = Th,
     {noreply, State#state{node_states = Probs}};
 handle_info({'DOWN', _Mon, process, Pid, _R},
             #state{watchers = Watchers0} = State) ->
-    Watchers = maps:map(fun(_Node, Pids0) ->
-                            % Note: this returns the new map as required by
-                            % maps:map/2
-                            maps:remove(Pid, Pids0)
-                        end,
-                        Watchers0),
+    Watchers = maps:fold(fun(Node, Pids0, Acc) ->
+                             Pids = maps:remove(Pid, Pids0),
+                             case map_size(Pids) of
+                                 0 -> Acc;
+                                 _ -> Acc#{Node => Pids}
+                             end
+                         end, #{}, Watchers0),
     {noreply, State#state{watchers = Watchers}}.
 
 terminate(_Reason, _State) ->
