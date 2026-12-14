@@ -26,7 +26,8 @@
                 interval = ?INTERVAL :: non_neg_integer(),
                 %% nodes for which a hearbeat is currently being sent in a separate
                 %% process without nosuspend
-                blocked = [] :: [node()]}).
+                blocked = [] :: [node()],
+                blocked_mons = #{} :: #{reference() => node()}}).
 
 -type state() :: #state{}.
 
@@ -62,26 +63,39 @@ handle_cast(_Msg, State) ->
 
 handle_info(emit_heartbeats,
             #state{counters = Cnt,
-                   blocked = Blocked0} = State) ->
-    Blocked = lists:foldl(
-                fun (Node, Acc) ->
-                        case aten_sink:beat(Node) of
-                            nosuspend ->
-                                counters:add(Cnt, 1, 1),
-                                Self = self(),
-                                spawn(fun () ->
-                                              ok = aten_sink:beat_blocking(Node),
-                                              Self ! {unblock, Node},
-                                              ok
-                                      end),
-                                [Node | Acc];
-                            _ ->
-                                Acc
-                        end
-                end, Blocked0, nodes() -- Blocked0),
-    {noreply, update_state(State, Blocked)};
+                   blocked = Blocked0,
+                   blocked_mons = Mons0} = State) ->
+    {Blocked, Mons} = lists:foldl(
+                        fun (Node, {Acc, MonAcc}) ->
+                                case aten_sink:beat(Node) of
+                                    nosuspend ->
+                                        counters:add(Cnt, 1, 1),
+                                        Self = self(),
+                                        {_Pid, MRef} = spawn_monitor(
+                                                         fun () ->
+                                                                 ok = aten_sink:beat_blocking(Node),
+                                                                 Self ! {unblock, Node},
+                                                                 ok
+                                                         end),
+                                        {[Node | Acc], MonAcc#{MRef => Node}};
+                                    _ ->
+                                        {Acc, MonAcc}
+                                end
+                        end, {Blocked0, Mons0}, nodes() -- Blocked0),
+    {noreply, update_state(State#state{blocked_mons = Mons}, Blocked)};
 handle_info({unblock, Node}, #state{blocked = Blocked} = State) ->
-    {noreply, State#state{blocked = lists:delete(Node, Blocked)}}.
+    {noreply, State#state{blocked = lists:delete(Node, Blocked)}};
+handle_info({'DOWN', MRef, process, _Pid, _Reason},
+            #state{blocked = Blocked, blocked_mons = Mons0} = State) ->
+    case maps:take(MRef, Mons0) of
+        {Node, Mons} ->
+            {noreply, State#state{blocked = lists:delete(Node, Blocked),
+                                  blocked_mons = Mons}};
+        error ->
+            {noreply, State}
+    end;
+handle_info(_Msg, State) ->
+    {noreply, State}.
 
 terminate(_Reason, _State) ->
     ok.
